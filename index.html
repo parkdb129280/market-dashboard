@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>시장 지표 대시보드</title>
+<style>
+  .viz-root{color-scheme:light;--surface:#ffffff;--page:#f6f7f9;--text:#191919;--text2:#666666;--grid:#e6e6e6;--s1:#257de0;--ref:#8a8a8a;--border:#e2e4e8}
+  @media (prefers-color-scheme: dark){.viz-root{color-scheme:dark;--surface:#191919;--page:#101010;--text:#efefef;--text2:#9c9c9c;--grid:#333333;--s1:#338ced;--ref:#8a8a8a;--border:#333333}}
+  html,body{margin:0}
+  body{font-family:-apple-system,"Malgun Gothic","Apple SD Gothic Neo",sans-serif}
+  .viz-root{background:var(--page);color:var(--text);min-height:100vh;padding:20px 16px 40px;box-sizing:border-box}
+  .wrap{max-width:1080px;margin:0 auto}
+  h1{font-size:20px;margin:0 0 4px;font-weight:600}
+  .sub{font-size:13px;color:var(--text2);margin:0 0 16px}
+  .tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin-bottom:16px}
+  .tile{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+  .tile .k{font-size:12px;color:var(--text2)}
+  .tile .v{font-size:20px;font-weight:600;margin-top:2px}
+  .tile .n{font-size:11px;color:var(--text2);margin-top:2px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:12px}
+  .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 12px 8px}
+  .card h2{font-size:14px;margin:0 0 2px;font-weight:600}
+  .card p{font-size:12px;color:var(--text2);margin:0 0 6px}
+  .box{position:relative;height:210px}
+  details{margin-top:16px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:10px 12px}
+  summary{cursor:pointer;font-size:13px}
+  table{border-collapse:collapse;width:100%;font-size:12px;margin-top:8px}
+  th,td{border-bottom:1px solid var(--border);padding:4px 6px;text-align:right;white-space:nowrap}
+  th:first-child,td:first-child{text-align:left}
+  .scroll{overflow-x:auto}
+  .msg{font-size:13px;color:var(--text2);margin:0 0 16px}
+</style>
+</head>
+<body>
+<div class="viz-root"><div class="wrap">
+  <h1>시장 지표 대시보드</h1>
+  <p class="sub" id="sub"></p>
+  <p class="msg" id="msg">자료를 불러오는 중…</p>
+  <div class="tiles" id="tiles"></div>
+  <div class="grid" id="grid"></div>
+  <details><summary>표로 보기</summary><div class="scroll"><table id="tbl"></table></div></details>
+</div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+<script>
+var CSV_URL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vT20EmasyS8JcypKLjh9V4nZOkufzDLy7ahFSqF6DC3amOwh2m-YxYGBBme4p0glv7RKNiHhjxWbrCs/pub?gid=103&single=true&output=csv';
+
+function parseCsv(text) {
+  var out = [], row = [], cur = '', q = false;
+  for (var i = 0; i < text.length; i++) {
+    var c = text[i];
+    if (q) { if (c === '"') { if (text[i + 1] === '"') { cur += '"'; i++; } else q = false; } else cur += c; }
+    else if (c === '"') q = true;
+    else if (c === ',') { row.push(cur); cur = ''; }
+    else if (c === '\n') { row.push(cur); out.push(row); row = []; cur = ''; }
+    else if (c !== '\r') cur += c;
+  }
+  if (cur !== '' || row.length) { row.push(cur); out.push(row); }
+  return out;
+}
+function toRows(table) {
+  var start = -1;
+  for (var i = 0; i < table.length; i++) if (table[i][0] === '날짜') { start = i + 1; break; }
+  if (start < 0) throw new Error('표 머리글을 찾지 못함');
+  var num = function (s) { if (s == null) return null; s = String(s).replace(/,/g, '').trim(); if (s === '') return null; var v = Number(s); return isFinite(v) ? v : null; };
+  var zone = function (v) { return v == null ? '' : v < 25 ? '극단적 공포' : v < 45 ? '공포' : v < 55 ? '중립' : v < 75 ? '탐욕' : '극단적 탐욕'; };
+  var rows = [];
+  for (var j = start; j < table.length; j++) {
+    var r = table[j];
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(r[0] || '')) continue;
+    var o = { d: r[0], spy: num(r[1]), high: num(r[2]), fx: num(r[3]), real: num(r[4]), realAvg: num(r[5]), wti: num(r[6]), wtiAvg: num(r[7]), us10: num(r[8]), fg: num(r[9]), score: num(r[10]) };
+    o.dd = (o.spy != null && o.high) ? o.spy / o.high - 1 : null;
+    o.zone = zone(o.fg);
+    rows.push(o);
+  }
+  if (!rows.length) throw new Error('자료 행이 없음');
+  return rows;
+}
+var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+var now = new Date();
+var DATA = { rows: [], updated: now.getFullYear() + '-' + pad(now.getMonth() + 1) + '-' + pad(now.getDate()) + ' ' + pad(now.getHours()) + ':' + pad(now.getMinutes()) };
+
+fetch(CSV_URL, { cache: 'no-store' })
+  .then(function (r) { if (!r.ok) throw new Error('HTTP ' + r.status); return r.text(); })
+  .then(function (t) { DATA.rows = toRows(parseCsv(t)); document.getElementById('msg').remove(); render(); })
+  .catch(function (e) { document.getElementById('msg').textContent = '자료를 불러오지 못했음 (' + e.message + '). 잠시 뒤 새로고침해 주세요.'; });
+
+function render() {
+  var rows = DATA.rows, css = getComputedStyle(document.querySelector('.viz-root'));
+  var C = function (n) { return css.getPropertyValue(n).trim(); };
+  var labels = rows.map(function (r) { return r.d.slice(5); });
+  var col = function (k) { return rows.map(function (r) { return r[k]; }); };
+  var fmt = function (v, d) { return v == null ? '-' : v.toLocaleString('ko-KR', { minimumFractionDigits: d, maximumFractionDigits: d }); };
+  var last = function (k) { for (var i = rows.length - 1; i >= 0; i--) if (rows[i][k] != null) return rows[i]; return null; };
+  document.getElementById('sub').textContent = '기록 ' + rows[0].d + ' ~ ' + rows[rows.length - 1].d + ' · 페이지를 연 시각 ' + DATA.updated + ' · 금리는 1~2영업일 늦게 반영됨';
+
+  var defs = [
+    { k: 'spy',  t: '1. SPY 종가', u: '달러', d: 2, ref: 'high', refName: '1년 고점', note: function (r) { return '1년 고점 대비 ' + fmt(r.dd * 100, 1) + '%'; } },
+    { k: 'fx',   t: '2. 원/달러 환율', u: '원', d: 1 },
+    { k: 'real', t: '3. 미국 10년 실질금리', u: '%', d: 2, ref: 'realAvg', refName: '1년 평균', note: function (r) { return '1년 평균 ' + fmt(r.realAvg, 2) + '%'; } },
+    { k: 'wti',  t: '4. WTI 선물 종가', u: '달러', d: 2, ref: 'wtiAvg', refName: '1년 평균', note: function (r) { return '1년 평균 ' + fmt(r.wtiAvg, 2) + '달러'; } },
+    { k: 'us10', t: '5. 미국 10년물 금리', u: '%', d: 2 },
+    { k: 'fg',   t: '6. 공포·탐욕지수', u: '', d: 1, fixed: [25, '극단적 공포 기준(25)'], min: 0, max: 100, note: function (r) { return r.zone; } }
+  ];
+
+  var tiles = document.getElementById('tiles'), grid = document.getElementById('grid');
+  var addTile = function (k, v, n) {
+    var e = document.createElement('div'); e.className = 'tile';
+    e.innerHTML = '<div class="k"></div><div class="v"></div><div class="n"></div>';
+    e.children[0].textContent = k; e.children[1].textContent = v; e.children[2].textContent = n; tiles.appendChild(e);
+  };
+  defs.forEach(function (f) {
+    var r = last(f.k);
+    addTile(f.t.replace(/^\d\. /, ''), r ? fmt(r[f.k], f.d) + (f.u === '%' ? '%' : '') : '-', r ? r.d.slice(5) + (f.note ? ' · ' + f.note(r) : '') : '');
+  });
+  var sr = last('score');
+  addTile('시장 부담 점수', sr ? sr.score + '점' : '-', sr ? sr.d.slice(5) + ' · 0~4점, 높을수록 부담' : '');
+
+  Chart.defaults.font.family = getComputedStyle(document.body).fontFamily;
+  Chart.defaults.color = C('--text2');
+  var base = function (min, max) {
+    return { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+      plugins: { legend: { display: false }, tooltip: { displayColors: true } },
+      scales: { x: { grid: { display: false }, ticks: { maxRotation: 0, autoSkip: true, maxTicksLimit: 8 } },
+                y: { grid: { color: C('--grid') }, border: { display: false }, min: min, max: max, ticks: { maxTicksLimit: 6 } } } };
+  };
+  var card = function (title, desc) {
+    var c = document.createElement('div'); c.className = 'card';
+    c.innerHTML = '<h2></h2><p></p><div class="box"><canvas></canvas></div>';
+    c.children[0].textContent = title; c.children[1].textContent = desc; grid.appendChild(c);
+    return c.querySelector('canvas');
+  };
+  defs.forEach(function (f) {
+    var ds = [{ label: f.t.replace(/^\d\. /, ''), data: col(f.k), borderColor: C('--s1'), backgroundColor: C('--s1'), borderWidth: 2, pointRadius: 2, pointHoverRadius: 5, tension: 0 }];
+    var desc = f.u ? '단위: ' + f.u : '0~100';
+    if (f.ref) { ds.push({ label: f.refName, data: col(f.ref), borderColor: C('--ref'), backgroundColor: C('--ref'), borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0 }); desc += ' · 점선: ' + f.refName; }
+    if (f.fixed) { ds.push({ label: f.fixed[1], data: rows.map(function () { return f.fixed[0]; }), borderColor: C('--ref'), backgroundColor: C('--ref'), borderWidth: 1.5, borderDash: [5, 4], pointRadius: 0 }); desc += ' · 점선: ' + f.fixed[1]; }
+    var o = base(f.min, f.max); o.plugins.legend.display = ds.length > 1; o.plugins.legend.labels = { boxWidth: 18, boxHeight: 2 };
+    new Chart(card(f.t, desc), { type: 'line', data: { labels: labels, datasets: ds }, options: o });
+  });
+  var so = base(0, 4); so.scales.y.ticks.stepSize = 1;
+  new Chart(card('시장 부담 점수', 'SPY 낙폭 0~2점 + 실질금리 0~1점 + 유가 0~1점 · 자료가 다 들어온 날만 표시'),
+    { type: 'bar', data: { labels: labels, datasets: [{ label: '점수', data: col('score'), backgroundColor: C('--s1'), borderRadius: 4, maxBarThickness: 22 }] }, options: so });
+
+  var head = ['날짜', 'SPY', '환율', '실질금리', 'WTI 선물', '10년물', '공포·탐욕', '구간', '점수'];
+  var html = '<tr>' + head.map(function (h) { return '<th>' + h + '</th>'; }).join('') + '</tr>';
+  rows.slice().reverse().forEach(function (r) {
+    html += '<tr><td>' + r.d + '</td><td>' + fmt(r.spy, 2) + '</td><td>' + fmt(r.fx, 1) + '</td><td>' + fmt(r.real, 2) + '</td><td>' + fmt(r.wti, 2) +
+      '</td><td>' + fmt(r.us10, 2) + '</td><td>' + fmt(r.fg, 1) + '</td><td>' + r.zone + '</td><td>' + (r.score == null ? '-' : r.score) + '</td></tr>';
+  });
+  document.getElementById('tbl').innerHTML = html;
+}
+</script>
+</body>
+</html>
